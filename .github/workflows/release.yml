@@ -1,5 +1,11 @@
-# Builds the Python packages for every platform and, on a version tag,
-# publishes them to PyPI. Adapted from `maturin generate-ci github`.
+# Builds the Python packages for every platform. Adapted from
+# `maturin generate-ci github`.
+#
+# Two ways to release:
+# - push a tag `v<version>`: the packages are published to PyPI;
+# - run the workflow by hand with "publish" ticked: the packages are published
+#   and the tag and GitHub release `v<version>` are created from the commit.
+# A manual run without "publish" only builds, as a rehearsal.
 #
 # Publishing needs a repository secret named PYPI_API_TOKEN.
 name: Release
@@ -9,6 +15,11 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish to PyPI and create the release tag
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -84,11 +95,24 @@ jobs:
   publish:
     name: Publish to PyPI
     runs-on: ubuntu-latest
-    if: ${{ startsWith(github.ref, 'refs/tags/') }}
+    if: ${{ startsWith(github.ref, 'refs/tags/') || inputs.publish }}
     needs: [linux, windows, macos, sdist]
+    permissions:
+      # To create the tag and the GitHub release.
+      contents: write
     steps:
       - uses: actions/download-artifact@v7
       - uses: astral-sh/setup-uv@v7
       - run: uv publish 'wheels-*/*'
         env:
           UV_PUBLISH_TOKEN: ${{ secrets.PYPI_API_TOKEN }}
+      - name: Create the tag and GitHub release
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        run: |
+          sdist=$(basename wheels-sdist/tunelint-*.tar.gz .tar.gz)
+          version=${sdist#tunelint-}
+          gh release create "v$version" wheels-*/* \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "tunelint $version" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
