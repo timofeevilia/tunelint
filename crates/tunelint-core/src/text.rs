@@ -2,6 +2,8 @@
 
 use serde_json::{Map, Value};
 
+use crate::schema;
+
 /// Answers shorter than this are not judged: "Paris" is not truncated.
 const MIN_WORDS: usize = 20;
 
@@ -14,25 +16,9 @@ const DANGLING: &[&str] = &["a", "an", "and", "because", "but", "or", "the", "wh
 /// leaves out letter closings ("Sincerely,") and short list items.
 const MIN_LAST_LINE_WORDS: usize = 5;
 
-/// The text the model learns to generate: the last assistant message, or the
-/// `completion` or `output` field.
-fn answer(record: &Map<String, Value>) -> Option<&str> {
-    if let Some(messages) = record.get("messages") {
-        let last = messages.as_array()?.last()?.as_object()?;
-        if last.get("role")?.as_str()? != "assistant" {
-            return None;
-        }
-        return last.get("content")?.as_str();
-    }
-    record
-        .get("completion")
-        .or_else(|| record.get("output"))?
-        .as_str()
-}
-
 /// Why the answer looks cut off, if it does.
 pub(crate) fn truncation(record: &Map<String, Value>) -> Option<String> {
-    let text = answer(record)?.trim_end();
+    let text = schema::final_answer(record)?.trim_end();
 
     let fences = text
         .lines()

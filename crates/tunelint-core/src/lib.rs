@@ -213,8 +213,14 @@ impl Linter {
                 sensitive::check_record(&value, &mut emit);
             }
 
-            let exact = fingerprint(&value);
-            let normalized = fingerprint(&normalize(&value));
+            let content = schema::content(obj, &value);
+            if content.as_array().is_some_and(Vec::is_empty) {
+                // An empty conversation is already reported; it is not a
+                // duplicate of every other empty conversation.
+                continue;
+            }
+            let exact = fingerprint(content);
+            let normalized = fingerprint(&normalize(content));
             let here = Loc { file, line };
             let (own, other, other_name) = match split {
                 Split::Train => (&mut self.train, &self.eval, "evaluation"),
@@ -254,7 +260,7 @@ impl Linter {
             if !near_enabled || (duplicate && leaked.is_some()) {
                 continue;
             }
-            let Some(signature) = near::signature(&value) else {
+            let Some(signature) = near::signature(obj) else {
                 continue;
             };
             let similar = |index: &near::NearIndex| {
@@ -488,6 +494,81 @@ mod tests {
                 vec![(1, "LEAK002")]
             );
         }
+    }
+
+    #[test]
+    fn shared_context_with_different_answers_is_not_a_duplicate() {
+        let context = format!("{A} {B} {A}");
+        let record = |question: &str, answer: &str| {
+            serde_json::json!({"instruction": question, "context": context, "response": answer})
+                .to_string()
+        };
+        let input = format!(
+            "{}\n{}\n{}\n",
+            record("Who watches from the porch?", "The farmer does."),
+            record("What does the fox jump over?", "A lazy dog."),
+            record("Who watches from the old porch?", "The farmer does."),
+        );
+        assert_eq!(codes(&input), vec![(3, "DUP003")]);
+    }
+
+    #[test]
+    fn sharegpt_layout() {
+        let ok = r#"{"conversations":[{"from":"system","value":"s"},{"from":"human","value":"hi"},{"from":"gpt","value":"hello"}]}"#;
+        assert_eq!(codes(ok), vec![]);
+        let cases = [
+            (
+                r#"{"conversations":[{"from":"human","value":"hi"}]}"#,
+                "CHAT005",
+            ),
+            (
+                r#"{"conversations":[{"from":"human","value":"a"},{"from":"gpt","value":"b"},{"from":"gpt","value":"c"}]}"#,
+                "CHAT004",
+            ),
+            (
+                r#"{"conversations":[{"from":"robot","value":"a"},{"from":"gpt","value":"b"}]}"#,
+                "CHAT002",
+            ),
+            (r#"{"question":"a","answer":" "}"#, "REC001"),
+        ];
+        for (input, code) in cases {
+            assert_eq!(codes(input), vec![(1, code)], "input: {input}");
+        }
+        assert_eq!(
+            codes(r#"{"instruction":"a","context":"","response":"b"}"#),
+            vec![]
+        );
+    }
+
+    #[test]
+    fn conversations_are_compared_without_their_metadata() {
+        let record = |id: u32| {
+            serde_json::json!({"id": id, "messages": [
+                {"role": "user", "content": "hi"},
+                {"role": "assistant", "content": "hello"},
+            ]})
+            .to_string()
+        };
+        let input = format!("{}\n{}\n", record(1), record(2));
+        assert_eq!(codes(&input), vec![(2, "DUP001")]);
+        // Outside conversations every field counts.
+        let input = "{\"id\":1,\"prompt\":\"a\",\"completion\":\"b\"}\n{\"id\":2,\"prompt\":\"a\",\"completion\":\"b\"}\n";
+        assert_eq!(codes(input), vec![]);
+    }
+
+    #[test]
+    fn repeated_problems_in_one_conversation_are_reported_once() {
+        let input = r#"{"messages":[{"role":"user","content":"a"},{"role":"user","content":"b"},{"role":"user","content":"c"},{"role":"assistant","content":"d"}]}"#;
+        let mut messages = Vec::new();
+        Linter::new()
+            .check_reader("mem", Split::Train, input.as_bytes(), &mut |d| {
+                messages.push(d.message)
+            })
+            .unwrap();
+        assert_eq!(
+            messages,
+            vec!["messages 1 and 2 are both `user` (and 1 more in this record)"]
+        );
     }
 
     #[test]

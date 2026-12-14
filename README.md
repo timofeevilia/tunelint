@@ -18,20 +18,30 @@ eval.jsonl:1: LEAK001 error: also in the training split at train.jsonl:2
 ```
 
 Files are processed as a stream, so memory use depends on the number of
-records, not on file size. On a 4-core cloud VM, using one core, a file of one
-million chat records (880 MB) takes about 17 seconds and 600 MB of memory with
-every rule on, or about 10 seconds with near-duplicate detection off.
+records, not on file size: about 600 MB per million records with every rule
+on. See [docs/rules.md](docs/rules.md) for what each rule means and how to fix
+what it reports.
 
 ## Status
 
-Early. The rule set below works and is tested. Nothing is published to PyPI
-or crates.io yet, so for now tunelint is installed from a checkout.
+Early. The rule set works and is tested, including against the real datasets
+below. Nothing is published to PyPI or crates.io yet, so for now tunelint is
+installed from a checkout.
 
-As a sanity check on real data: on the 52,002-record Stanford Alpaca dataset
-tunelint takes 0.7 seconds and reports 28 records with an empty `output`,
-8 near-duplicates, and 52 records containing email addresses, phone numbers or
-card numbers (placeholders such as `(123) 456-7890`, as one would expect in a
-synthetic dataset).
+## What it finds in public datasets
+
+Results on four widely used datasets, as downloaded, with default settings:
+
+| Dataset | Records | Time | Notable findings |
+|---------|--------:|-----:|------------------|
+| Stanford Alpaca | 52,002 | 1.1 s | 28 empty outputs |
+| Databricks Dolly 15k | 15,011 | 0.5 s | 8 exact and 33 near-duplicates, 6 truncated answers |
+| No Robots | 9,500 | 0.6 s | 15 conversations with two assistant turns in a row, 3 truncated answers |
+| ShareGPT (Vicuna unfiltered, 617 MB) | 94,145 | 16 s | 14,142 duplicate conversations, 775 empty ones, 884 truncated answers, 52 credentials |
+
+The ShareGPT credentials are private keys, access tokens for AWS, GitHub and
+Slack, and JSON Web Tokens that people pasted into their chats. Times are from
+one core of a cloud VM; the ShareGPT run peaked at 86 MB of memory.
 
 ## Install
 
@@ -95,16 +105,21 @@ disable a check.
 
 ## Supported record layouts
 
-| Layout | Required fields |
-|--------|-----------------|
-| Chat | `messages`: array of `{role, content}` |
-| Completion | `prompt`, `completion` |
-| Instruction | `instruction`, `output` (`input` optional) |
+| Layout | Fields |
+|--------|--------|
+| Chat (OpenAI) | `messages`: list of `{role, content}` |
+| Chat (ShareGPT) | `conversations`: list of `{from, value}` |
+| Pair | `prompt` + `completion`, `prompt` + `response`, `instruction` + `output`, `instruction` + `response`, `question` + `answer` |
 | Plain text | `text` |
+
+Other fields (`id`, `input`, `context`, `category` and so on) are allowed.
+Role names from both chat layouts are understood: `human` and `gpt` mean the
+same as `user` and `assistant`.
 
 ## Rules
 
-`tunelint rules` prints this list.
+`tunelint rules` prints this list; [docs/rules.md](docs/rules.md) explains each
+rule with an example.
 
 | Code | Severity | Meaning |
 |------|----------|---------|
@@ -114,7 +129,7 @@ disable a check.
 | `FMT004` | warning | Blank line inside the file. |
 | `FMT005` | error | Line is not valid UTF-8. |
 | `REC001` | error | A required text field is missing, not a string, or empty. |
-| `CHAT001` | error | `messages` is not a non-empty array. |
+| `CHAT001` | error | The message list is not a non-empty array. |
 | `CHAT002` | error | Message is not an object or has a missing or unknown role. |
 | `CHAT003` | error | Message has no content (assistant tool calls are exempt). |
 | `CHAT004` | error | Two user or two assistant messages in a row. |
@@ -127,7 +142,7 @@ disable a check.
 | `PII001` | warning | Text contains an email address. |
 | `PII002` | warning | Text contains a phone number. |
 | `PII003` | warning | Text contains a payment card number (passes the Luhn check). |
-| `DUP001` | error | Record is identical to an earlier one in the same split (key order is ignored). |
+| `DUP001` | error | Record is identical to an earlier one in the same split. Key order is ignored; conversations are compared by their messages only. |
 | `DUP002` | warning | Record differs from an earlier one only in letter case or whitespace. |
 | `DUP003` | warning | Record is nearly identical to an earlier one in the same split. |
 | `LEAK001` | error | Record appears in both the training and the evaluation split (case and whitespace are ignored). |
@@ -176,6 +191,11 @@ of scope: finding them needs a language model, not patterns.
 changed word, added punctuation, a different number. Similarity is the Jaccard
 similarity of three-word shingles, estimated with MinHash; candidates are found
 with locality-sensitive hashing, so records are never compared all against all.
+
+Two records are reported only if what the model is trained to say (the
+assistant messages, or the answer field) is similar as well. Records that share
+a long context but ask and answer different things, as in reading-comprehension
+datasets, are not near-duplicates.
 
 What to expect at the default threshold of `0.8`:
 
