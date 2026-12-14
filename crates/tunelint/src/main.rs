@@ -29,6 +29,10 @@ enum Command {
         #[arg(long, value_delimiter = ',', value_name = "CODE")]
         ignore: Vec<String>,
 
+        /// Similarity (0 to 1) from which two records count as near-duplicates.
+        #[arg(long, value_name = "RATIO", default_value_t = Linter::DEFAULT_NEAR_THRESHOLD, value_parser = parse_ratio)]
+        near_threshold: f64,
+
         /// Exit with a failure on warnings too.
         #[arg(long)]
         strict: bool,
@@ -46,6 +50,13 @@ enum Format {
     Text,
     /// One JSON object per diagnostic.
     Json,
+}
+
+fn parse_ratio(text: &str) -> Result<f64, String> {
+    match text.parse::<f64>() {
+        Ok(ratio) if (0.0..=1.0).contains(&ratio) => Ok(ratio),
+        _ => Err("expected a number between 0 and 1".into()),
+    }
 }
 
 fn main() -> ExitCode {
@@ -66,9 +77,10 @@ fn main() -> ExitCode {
             files,
             eval,
             ignore,
+            near_threshold,
             strict,
             format,
-        } => match check(files, eval, ignore, strict, format) {
+        } => match check(files, eval, ignore, near_threshold, strict, format) {
             Ok(code) => code,
             Err(message) => {
                 eprintln!("tunelint: {message}");
@@ -82,10 +94,12 @@ fn check(
     files: Vec<PathBuf>,
     eval: Vec<PathBuf>,
     ignore: Vec<String>,
+    near_threshold: f64,
     strict: bool,
     format: Format,
 ) -> Result<ExitCode, String> {
     let mut linter = Linter::new();
+    linter.set_near_threshold(near_threshold);
     for code in &ignore {
         if find_rule(&code.to_ascii_uppercase()).is_none() {
             return Err(format!(

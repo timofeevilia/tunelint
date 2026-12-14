@@ -134,10 +134,22 @@ pub const RULES: &[RuleInfo] = &[
         "Record differs from an earlier one only in letter case or whitespace.",
     ),
     rule(
+        "DUP003",
+        "near-duplicate",
+        Warning,
+        "Record is nearly identical to an earlier one in the same split (a few words differ).",
+    ),
+    rule(
         "LEAK001",
         "train-eval-leak",
         Error,
         "Record appears in both the training and the evaluation split.",
+    ),
+    rule(
+        "LEAK002",
+        "near-duplicate-leak",
+        Warning,
+        "Record is nearly identical to one in the other split (a few words differ).",
     ),
 ];
 

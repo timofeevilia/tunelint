@@ -4,6 +4,7 @@
 //! between records is a pair of 128-bit fingerprints per record, so memory use
 //! grows with the number of records, not with the size of the file.
 
+mod near;
 mod rules;
 mod schema;
 
@@ -36,7 +37,7 @@ pub enum Split {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Loc {
+pub(crate) struct Loc {
     file: u32,
     line: u64,
 }
@@ -45,21 +46,42 @@ struct Loc {
 struct Seen {
     exact: HashMap<u128, Loc>,
     normalized: HashMap<u128, Loc>,
+    near: near::NearIndex,
 }
 
 /// Lints any number of files, remembering records across them so duplicates
 /// and train/eval leaks are found between files as well as within one.
-#[derive(Default)]
 pub struct Linter {
     ignored: HashSet<String>,
+    near_threshold: f64,
     files: Vec<String>,
     train: Seen,
     eval: Seen,
 }
 
+impl Default for Linter {
+    fn default() -> Self {
+        Self {
+            ignored: HashSet::new(),
+            near_threshold: Self::DEFAULT_NEAR_THRESHOLD,
+            files: Vec::new(),
+            train: Seen::default(),
+            eval: Seen::default(),
+        }
+    }
+}
+
 impl Linter {
+    pub const DEFAULT_NEAR_THRESHOLD: f64 = 0.8;
+
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Sets how similar two records must be (estimated Jaccard similarity of
+    /// their three-word shingles, 0 to 1) to count as near-duplicates.
+    pub fn set_near_threshold(&mut self, threshold: f64) {
+        self.near_threshold = threshold;
     }
 
     /// Disables a rule by its code, e.g. `DUP002`.
@@ -88,6 +110,8 @@ impl Linter {
         let file = self.files.len() as u32;
         self.files.push(name.to_owned());
 
+        let near_enabled = !(self.ignored.contains("DUP003") && self.ignored.contains("LEAK002"));
+        let near_threshold = self.near_threshold;
         let mut buf = Vec::new();
         let mut line = 0u64;
         let mut records = 0u64;
@@ -146,6 +170,7 @@ impl Linter {
                 Split::Eval => (&mut self.eval, &self.train, "training"),
             };
 
+            let mut duplicate = true;
             if let Some(first) = own.exact.get(&exact) {
                 emit(
                     "DUP001",
@@ -159,8 +184,11 @@ impl Linter {
                         describe(&self.files, *first)
                     ),
                 );
+            } else {
+                duplicate = false;
             }
-            if let Some(first) = other.normalized.get(&normalized) {
+            let leaked = other.normalized.get(&normalized);
+            if let Some(first) = leaked {
                 emit(
                     "LEAK001",
                     format!(
@@ -171,6 +199,39 @@ impl Linter {
             }
             own.exact.entry(exact).or_insert(here);
             own.normalized.entry(normalized).or_insert(here);
+
+            if !near_enabled || (duplicate && leaked.is_some()) {
+                continue;
+            }
+            let Some(signature) = near::signature(&value) else {
+                continue;
+            };
+            let similar = |index: &near::NearIndex| {
+                index
+                    .best_match(&signature)
+                    .filter(|(_, similarity)| *similarity >= near_threshold)
+                    .map(|(loc, similarity)| {
+                        format!(
+                            "{} (about {:.0}% similar)",
+                            describe(&self.files, loc),
+                            similarity * 100.0
+                        )
+                    })
+            };
+            if leaked.is_none() {
+                if let Some(found) = similar(&other.near) {
+                    emit(
+                        "LEAK002",
+                        format!("near-duplicate in the {other_name} split at {found}"),
+                    );
+                }
+            }
+            if !duplicate {
+                if let Some(found) = similar(&own.near) {
+                    emit("DUP003", format!("near-duplicate of {found}"));
+                }
+                own.near.insert(&signature, here);
+            }
         }
         Ok(records)
     }
@@ -315,6 +376,51 @@ mod tests {
         let mut linter = Linter::new();
         assert_eq!(lint(&mut linter, Split::Eval, eval), vec![]);
         assert_eq!(lint(&mut linter, Split::Train, train), vec![(1, "LEAK001")]);
+    }
+
+    fn prompt(text: &str) -> String {
+        serde_json::json!({"messages": [
+            {"role": "system", "content": "You are a helpful assistant that answers briefly and politely at all times."},
+            {"role": "user", "content": text},
+            {"role": "assistant", "content": "ok"},
+        ]})
+        .to_string()
+    }
+
+    const A: &str = "The quick brown fox jumps over the lazy dog while the farmer watches from the old wooden porch and drinks his morning coffee slowly before walking down to the river to check whether the nets he set last night have caught anything worth selling at the market";
+    const A_EDITED: &str = "The quick brown fox jumps over the lazy dog while the farmer watches from the old wooden porch and drinks his evening coffee slowly before walking down to the river to check whether the nets he set last night have caught anything worth selling at the market.";
+    const B: &str = "Explain how gradient descent updates the weights of a neural network during training and why the learning rate matters so much";
+
+    #[test]
+    fn near_duplicates() {
+        let input = format!("{}\n{}\n{}\n", prompt(A), prompt(B), prompt(A_EDITED));
+        assert_eq!(codes(&input), vec![(3, "DUP003")]);
+    }
+
+    #[test]
+    fn shared_system_prompt_is_not_similarity() {
+        let input = format!("{}\n{}\n", prompt(A), prompt(B));
+        assert_eq!(codes(&input), vec![]);
+    }
+
+    #[test]
+    fn near_leak_is_found_in_either_order() {
+        for (first, second) in [(Split::Train, Split::Eval), (Split::Eval, Split::Train)] {
+            let mut linter = Linter::new();
+            assert_eq!(lint(&mut linter, first, &prompt(A)), vec![]);
+            assert_eq!(
+                lint(&mut linter, second, &prompt(A_EDITED)),
+                vec![(1, "LEAK002")]
+            );
+        }
+    }
+
+    #[test]
+    fn near_threshold_is_respected() {
+        let mut linter = Linter::new();
+        linter.set_near_threshold(0.99);
+        let input = format!("{}\n{}\n", prompt(A), prompt(A_EDITED));
+        assert_eq!(lint(&mut linter, Split::Train, &input), vec![]);
     }
 
     #[test]
