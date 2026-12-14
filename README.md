@@ -24,8 +24,8 @@ every rule on, or about 10 seconds with near-duplicate detection off.
 
 ## Status
 
-Early. The rule set below works and is tested; a config file, checks for
-truncated answers and length outliers, and Python bindings are planned.
+Early. The rule set below works and is tested; installation with `pip` and
+published releases are planned.
 
 As a sanity check on real data: on the 52,002-record Stanford Alpaca dataset
 tunelint takes 0.7 seconds and reports 28 records with an empty `output`,
@@ -61,9 +61,28 @@ tunelint check train.jsonl --ignore DUP002,FMT003 --format json
 | `--ignore CODES` | Comma-separated rule codes to turn off. |
 | `--near-threshold RATIO` | Similarity from which records count as near-duplicates, 0 to 1. Default `0.8`. |
 | `--strict` | Fail on warnings as well as errors. |
+| `--config FILE` | Settings file. Default: `tunelint.toml` in the current directory, if present. |
 | `--format text\|json` | `json` prints one object per diagnostic. |
 
 Exit codes: `0` no errors, `1` errors found, `2` bad arguments or unreadable file.
+
+## Settings file
+
+Put a `tunelint.toml` next to your data to avoid repeating flags:
+
+```toml
+ignore = ["FMT003"]
+strict = true
+near-threshold = 0.9
+
+[severity]
+DUP003 = "error"    # fail the run on near-duplicates
+PII001 = "off"      # same as listing it in `ignore`
+```
+
+Command-line flags win over the file; `--ignore` adds to the file's list.
+Unknown keys and unknown rule codes are errors, so a typo cannot silently
+disable a check.
 
 ## Supported record layouts
 
@@ -93,6 +112,8 @@ Exit codes: `0` no errors, `1` errors found, `2` bad arguments or unreadable fil
 | `CHAT005` | error | Conversation has no assistant message. |
 | `CHAT006` | warning | Conversation does not end with an assistant message. |
 | `CHAT007` | error | System message appears after the first position. |
+| `TXT001` | warning | The answer looks cut off: an unclosed code block, or a long answer ending mid-sentence. |
+| `LEN001` | warning | Record is far longer than the rest of the dataset. |
 | `SEC001` | error | Text contains a credential: an API key, access token or private key. |
 | `PII001` | warning | Text contains an email address. |
 | `PII002` | warning | Text contains a phone number. |
@@ -102,6 +123,22 @@ Exit codes: `0` no errors, `1` errors found, `2` bad arguments or unreadable fil
 | `DUP003` | warning | Record is nearly identical to an earlier one in the same split. |
 | `LEAK001` | error | Record appears in both the training and the evaluation split (case and whitespace are ignored). |
 | `LEAK002` | warning | Record is nearly identical to one in the other split. |
+
+## Truncated answers and length outliers
+
+`TXT001` looks at the text the model is trained to produce (the last assistant
+message, `completion` or `output`) and flags two signs of a cut-off answer: an
+odd number of code fences, and an answer of 20 words or more whose last line
+ends with a comma or with one of `a an and because but or the which`. The rule
+is tuned to stay quiet rather than to catch everything: an answer cut after
+"equal to" is not flagged, because "someone to talk to" is a complete sentence.
+
+`LEN001` flags records far longer than the rest: usually two examples glued
+together or a whole file pasted into one field. It is reported after all files
+are read, since "typical" is only known then. A record must be at least 4 times
+the median length and 4 robust standard deviations above it on a logarithmic
+scale, so a dataset whose lengths simply vary a lot produces no warnings. The
+rule needs at least 100 records.
 
 ## Secrets and personal data
 

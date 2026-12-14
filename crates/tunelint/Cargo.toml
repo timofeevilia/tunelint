@@ -13,4 +13,6 @@ readme = "../../README.md"
 [dependencies]
 tunelint-core = { path = "../tunelint-core", version = "0.1.0" }
 clap = { version = "4", features = ["derive"] }
+serde.workspace = true
 serde_json.workspace = true
+toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }

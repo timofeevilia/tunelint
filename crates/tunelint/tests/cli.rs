@@ -59,3 +59,34 @@ fn usage_errors_exit_with_2() {
     let out = tunelint(&["check", "clean.jsonl", "--ignore", "NOPE1"]);
     assert_eq!(out.status.code(), Some(2));
 }
+
+#[test]
+fn config_file_is_applied_and_flags_add_to_it() {
+    // Turns DUP001 off and makes CHAT005 a warning; FMT001 stays an error.
+    let out = tunelint(&["check", "train.jsonl", "--config", "settings.toml"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "train.jsonl:4: CHAT005 warning: conversation has no assistant message\n\
+         train.jsonl:5: FMT001 error: invalid JSON: key must be a string at line 1 column 2\n"
+    );
+
+    let out = tunelint(&[
+        "check",
+        "train.jsonl",
+        "--config",
+        "settings.toml",
+        "--ignore",
+        "FMT001",
+    ]);
+    assert_eq!(out.status.code(), Some(0));
+}
+
+#[test]
+fn bad_config_is_a_usage_error() {
+    for file in ["bad-key.toml", "bad-rule.toml", "missing.toml"] {
+        let out = tunelint(&["check", "clean.jsonl", "--config", file]);
+        assert_eq!(out.status.code(), Some(2), "{file}");
+        assert!(out.stdout.is_empty());
+    }
+}

@@ -8,6 +8,7 @@ mod near;
 mod rules;
 mod schema;
 mod sensitive;
+mod text;
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -54,20 +55,25 @@ struct Seen {
 /// and train/eval leaks are found between files as well as within one.
 pub struct Linter {
     ignored: HashSet<String>,
+    severities: HashMap<String, Severity>,
     near_threshold: f64,
     files: Vec<String>,
     train: Seen,
     eval: Seen,
+    /// Location and text length of every record, for the outlier check.
+    lengths: Vec<(Loc, u32)>,
 }
 
 impl Default for Linter {
     fn default() -> Self {
         Self {
             ignored: HashSet::new(),
+            severities: HashMap::new(),
             near_threshold: Self::DEFAULT_NEAR_THRESHOLD,
             files: Vec::new(),
             train: Seen::default(),
             eval: Seen::default(),
+            lengths: Vec::new(),
         }
     }
 }
@@ -88,6 +94,42 @@ impl Linter {
     /// Disables a rule by its code, e.g. `DUP002`.
     pub fn ignore(&mut self, code: &str) {
         self.ignored.insert(code.to_ascii_uppercase());
+    }
+
+    /// Overrides the severity of a rule.
+    pub fn set_severity(&mut self, code: &str, severity: Severity) {
+        self.severities.insert(code.to_ascii_uppercase(), severity);
+    }
+
+    fn diagnostic(
+        &self,
+        code: &'static str,
+        file: &str,
+        line: u64,
+        message: String,
+    ) -> Option<Diagnostic> {
+        diagnostic(&self.ignored, &self.severities, code, file, line, message)
+    }
+
+    /// Reports what can only be judged once every file has been read.
+    /// Call it after the last `check_*` call.
+    pub fn finish(&mut self, sink: &mut dyn FnMut(Diagnostic)) {
+        let lengths = std::mem::take(&mut self.lengths);
+        let Some((median, limit)) = text::outlier_limit(lengths.iter().map(|(_, len)| *len)) else {
+            return;
+        };
+        for (loc, len) in lengths {
+            if f64::from(len) > limit {
+                let message = format!(
+                    "record has {len} characters, {:.0} times the median of {median:.0}",
+                    f64::from(len) / median
+                );
+                let file = &self.files[loc.file as usize];
+                if let Some(d) = self.diagnostic("LEN001", file, loc.line, message) {
+                    sink(d);
+                }
+            }
+        }
     }
 
     pub fn check_path(
@@ -116,6 +158,7 @@ impl Linter {
         let sensitive_enabled = ["SEC001", "PII001", "PII002", "PII003"]
             .iter()
             .any(|code| !self.ignored.contains(*code));
+        let length_enabled = !self.ignored.contains("LEN001");
         let mut buf = Vec::new();
         let mut line = 0u64;
         let mut records = 0u64;
@@ -128,17 +171,11 @@ impl Linter {
             line += 1;
 
             let mut emit = |code: &'static str, message: String| {
-                if self.ignored.contains(code) {
-                    return;
+                if let Some(d) =
+                    diagnostic(&self.ignored, &self.severities, code, name, line, message)
+                {
+                    sink(d);
                 }
-                let severity = rules::find(code).expect("code is in the catalog").severity;
-                sink(Diagnostic {
-                    code,
-                    severity,
-                    file: name.to_owned(),
-                    line,
-                    message,
-                });
             };
 
             let Ok(text) = std::str::from_utf8(&buf) else {
@@ -165,6 +202,13 @@ impl Linter {
             };
 
             schema::check_record(obj, &mut emit);
+            if let Some(reason) = text::truncation(obj) {
+                emit("TXT001", reason);
+            }
+            if length_enabled {
+                self.lengths
+                    .push((Loc { file, line }, text::length(&value)));
+            }
             if sensitive_enabled {
                 sensitive::check_record(&value, &mut emit);
             }
@@ -242,6 +286,30 @@ impl Linter {
         }
         Ok(records)
     }
+}
+
+fn diagnostic(
+    ignored: &HashSet<String>,
+    severities: &HashMap<String, Severity>,
+    code: &'static str,
+    file: &str,
+    line: u64,
+    message: String,
+) -> Option<Diagnostic> {
+    if ignored.contains(code) {
+        return None;
+    }
+    let severity = severities
+        .get(code)
+        .copied()
+        .unwrap_or_else(|| rules::find(code).expect("code is in the catalog").severity);
+    Some(Diagnostic {
+        code,
+        severity,
+        file: file.to_owned(),
+        line,
+        message,
+    })
 }
 
 fn describe(files: &[String], loc: Loc) -> String {
@@ -510,6 +578,70 @@ mod tests {
                 "email address in `messages[0].content` (and 1 more in this record)",
             ]
         );
+    }
+
+    #[test]
+    fn truncated_answers() {
+        let long = "word ".repeat(30);
+        let cases = [
+            (
+                "Here is the code:\n```python\nprint('hi')".to_string(),
+                true,
+            ),
+            (
+                "Here is the code:\n```python\nprint('hi')\n```".to_string(),
+                false,
+            ),
+            (format!("{long}and then it goes on,"), true),
+            (format!("{long}and then it goes on and"), true),
+            (format!("{long}and then it stops."), false),
+            (format!("{long}the answer is 42"), false),
+            ("Short answers may end with and".to_string(), false),
+            (format!("{long}\n\nSincerely,"), false),
+            (format!("{long}someone they can really connect with"), false),
+            (format!("{long}\nfor x in items: print(x, y),"), false),
+        ];
+        for (answer, truncated) in cases {
+            let expected = if truncated {
+                vec![(1, "TXT001")]
+            } else {
+                vec![]
+            };
+            assert_eq!(codes(&completion(&answer)), expected, "answer: {answer}");
+        }
+    }
+
+    #[test]
+    fn length_outliers() {
+        let mut input = String::new();
+        for i in 0..200 {
+            // Lengths vary a little, as they do in real data.
+            let filler = "lorem ipsum ".repeat(5 + i % 7);
+            input.push_str(&completion(&format!("{filler}number {i}.")));
+            input.push('\n');
+        }
+        input.push_str(&completion(&"x".repeat(20_000)));
+        input.push('\n');
+
+        let mut linter = Linter::new();
+        linter.ignore("DUP003");
+        let mut found = lint(&mut linter, Split::Train, &input);
+        assert_eq!(found, vec![]);
+        linter.finish(&mut |d| found.push((d.line, d.code)));
+        assert_eq!(found, vec![(201, "LEN001")]);
+    }
+
+    #[test]
+    fn severity_can_be_overridden() {
+        let mut linter = Linter::new();
+        linter.set_severity("fmt003", Severity::Error);
+        let mut severities = Vec::new();
+        linter
+            .check_reader("mem", Split::Train, &br#"{"foo":1}"#[..], &mut |d| {
+                severities.push(d.severity)
+            })
+            .unwrap();
+        assert_eq!(severities, vec![Severity::Error]);
     }
 
     #[test]

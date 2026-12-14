@@ -1,0 +1,4 @@
+ignore = ["DUP001"]
+
+[severity]
+CHAT005 = "warning"

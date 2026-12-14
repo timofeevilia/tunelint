@@ -122,6 +122,18 @@ pub const RULES: &[RuleInfo] = &[
         "System message appears after the first position.",
     ),
     rule(
+        "TXT001",
+        "truncated-answer",
+        Warning,
+        "The answer looks cut off: an unclosed code block, or a long answer ending mid-sentence.",
+    ),
+    rule(
+        "LEN001",
+        "length-outlier",
+        Warning,
+        "Record is far longer than the rest of the dataset.",
+    ),
+    rule(
         "SEC001",
         "secret",
         Error,

@@ -1,9 +1,13 @@
+mod config;
+
 use std::io::{self, BufWriter, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand, ValueEnum};
-use tunelint_core::{find_rule, Diagnostic, Linter, Severity, Split, RULES};
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use tunelint_core::{Diagnostic, Linter, Severity, Split, RULES};
+
+use config::{Config, Level};
 
 /// A fast linter for LLM fine-tuning datasets.
 #[derive(Parser)]
@@ -16,32 +20,39 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Check JSONL files and report problems.
-    Check {
-        /// Training files.
-        #[arg(required = true)]
-        files: Vec<PathBuf>,
-
-        /// Evaluation files; records shared with the training files are reported as leaks.
-        #[arg(long, value_name = "FILE")]
-        eval: Vec<PathBuf>,
-
-        /// Rule codes to turn off, e.g. `--ignore DUP002,FMT003`.
-        #[arg(long, value_delimiter = ',', value_name = "CODE")]
-        ignore: Vec<String>,
-
-        /// Similarity (0 to 1) from which two records count as near-duplicates.
-        #[arg(long, value_name = "RATIO", default_value_t = Linter::DEFAULT_NEAR_THRESHOLD, value_parser = parse_ratio)]
-        near_threshold: f64,
-
-        /// Exit with a failure on warnings too.
-        #[arg(long)]
-        strict: bool,
-
-        #[arg(long, value_enum, default_value_t = Format::Text)]
-        format: Format,
-    },
+    Check(CheckArgs),
     /// List all rules.
     Rules,
+}
+
+#[derive(Args)]
+struct CheckArgs {
+    /// Training files.
+    #[arg(required = true)]
+    files: Vec<PathBuf>,
+
+    /// Evaluation files; records shared with the training files are reported as leaks.
+    #[arg(long, value_name = "FILE")]
+    eval: Vec<PathBuf>,
+
+    /// Rule codes to turn off, e.g. `--ignore DUP002,FMT003`.
+    #[arg(long, value_delimiter = ',', value_name = "CODE")]
+    ignore: Vec<String>,
+
+    /// Similarity (0 to 1) from which two records count as near-duplicates [default: 0.8].
+    #[arg(long, value_name = "RATIO")]
+    near_threshold: Option<f64>,
+
+    /// Exit with a failure on warnings too.
+    #[arg(long)]
+    strict: bool,
+
+    /// Settings file [default: tunelint.toml in the current directory, if present].
+    #[arg(long, value_name = "FILE")]
+    config: Option<PathBuf>,
+
+    #[arg(long, value_enum, default_value_t = Format::Text)]
+    format: Format,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -50,13 +61,6 @@ enum Format {
     Text,
     /// One JSON object per diagnostic.
     Json,
-}
-
-fn parse_ratio(text: &str) -> Result<f64, String> {
-    match text.parse::<f64>() {
-        Ok(ratio) if (0.0..=1.0).contains(&ratio) => Ok(ratio),
-        _ => Err("expected a number between 0 and 1".into()),
-    }
 }
 
 fn main() -> ExitCode {
@@ -73,14 +77,7 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Command::Check {
-            files,
-            eval,
-            ignore,
-            near_threshold,
-            strict,
-            format,
-        } => match check(files, eval, ignore, near_threshold, strict, format) {
+        Command::Check(args) => match check(args) {
             Ok(code) => code,
             Err(message) => {
                 eprintln!("tunelint: {message}");
@@ -90,24 +87,41 @@ fn main() -> ExitCode {
     }
 }
 
-fn check(
-    files: Vec<PathBuf>,
-    eval: Vec<PathBuf>,
-    ignore: Vec<String>,
-    near_threshold: f64,
-    strict: bool,
-    format: Format,
-) -> Result<ExitCode, String> {
+/// Builds a linter from the settings file, then the command line on top of it.
+fn configure(args: &CheckArgs, config: &Config) -> Result<Linter, String> {
     let mut linter = Linter::new();
-    linter.set_near_threshold(near_threshold);
-    for code in &ignore {
-        if find_rule(&code.to_ascii_uppercase()).is_none() {
-            return Err(format!(
-                "unknown rule `{code}`; run `tunelint rules` for the list"
-            ));
+
+    let threshold = args
+        .near_threshold
+        .or(config.near_threshold)
+        .unwrap_or(Linter::DEFAULT_NEAR_THRESHOLD);
+    if !(0.0..=1.0).contains(&threshold) {
+        return Err(format!(
+            "near-threshold must be between 0 and 1, got {threshold}"
+        ));
+    }
+    linter.set_near_threshold(threshold);
+
+    for (code, level) in &config.severity {
+        config::require_rule(code)?;
+        match level {
+            Level::Off => linter.ignore(code),
+            Level::Warning => linter.set_severity(code, Severity::Warning),
+            Level::Error => linter.set_severity(code, Severity::Error),
         }
+    }
+    for code in config.ignore.iter().chain(&args.ignore) {
+        config::require_rule(code)?;
         linter.ignore(code);
     }
+    Ok(linter)
+}
+
+fn check(args: CheckArgs) -> Result<ExitCode, String> {
+    let config = Config::load(args.config.as_deref())?;
+    let mut linter = configure(&args, &config)?;
+    let strict = args.strict || config.strict.unwrap_or(false);
+    let format = args.format;
 
     let mut out = BufWriter::new(io::stdout().lock());
     let mut errors = 0u64;
@@ -138,15 +152,17 @@ fn check(
     };
 
     let mut records = 0u64;
-    let inputs = files
+    let inputs = args
+        .files
         .iter()
         .map(|p| (p, Split::Train))
-        .chain(eval.iter().map(|p| (p, Split::Eval)));
+        .chain(args.eval.iter().map(|p| (p, Split::Eval)));
     for (path, split) in inputs {
         records += linter
             .check_path(path, split, &mut sink)
             .map_err(|e| format!("{}: {e}", path.display()))?;
     }
+    linter.finish(&mut sink);
 
     match write_error {
         // A closed pipe (`tunelint check ... | head`) is not a failure worth reporting.
