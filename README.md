@@ -51,7 +51,7 @@ tunelint check train.jsonl --ignore DUP002,FMT003 --format json
 
 | Option | Meaning |
 |--------|---------|
-| `--eval FILE` | Evaluation file; may be repeated. Enables `LEAK001`. |
+| `--eval FILE` | Evaluation file; may be repeated. Enables `LEAK001` and `LEAK002`. |
 | `--ignore CODES` | Comma-separated rule codes to turn off. |
 | `--near-threshold RATIO` | Similarity from which records count as near-duplicates, 0 to 1. Default `0.8`. |
 | `--strict` | Fail on warnings as well as errors. |
@@ -91,7 +91,6 @@ Exit codes: `0` no errors, `1` errors found, `2` bad arguments or unreadable fil
 | `DUP002` | warning | Record differs from an earlier one only in letter case or whitespace. |
 | `DUP003` | warning | Record is nearly identical to an earlier one in the same split. |
 | `LEAK001` | error | Record appears in both the training and the evaluation split (case and whitespace are ignored). |
-
 | `LEAK002` | warning | Record is nearly identical to one in the other split. |
 
 ## Near-duplicates
