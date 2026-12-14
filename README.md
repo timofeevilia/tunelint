@@ -119,8 +119,8 @@ personal data are worth removing before training.
 - `PII003` requires 15 or 16 digits, in a row or in the usual printed
   groupings, that pass the Luhn check.
 
-Diagnostics say what was found and where (`GitHub token in
-`messages[0].content``), never the value itself, so the output is safe to keep
+Diagnostics say what was found and where (for example
+``GitHub token in `messages[0].content` ``), never the value itself, so the output is safe to keep
 in CI logs. Names, postal addresses and other free-form personal data are out
 of scope: finding them needs a language model, not patterns.
 
