@@ -24,8 +24,14 @@ every rule on, or about 10 seconds with near-duplicate detection off.
 
 ## Status
 
-Early. The rule set below works and is tested; secret and PII detection, a
-config file and Python bindings are planned.
+Early. The rule set below works and is tested; a config file, checks for
+truncated answers and length outliers, and Python bindings are planned.
+
+As a sanity check on real data: on the 52,002-record Stanford Alpaca dataset
+tunelint takes 0.7 seconds and reports 28 records with an empty `output`,
+8 near-duplicates, and 52 records containing email addresses, phone numbers or
+card numbers (placeholders such as `(123) 456-7890`, as one would expect in a
+synthetic dataset).
 
 ## Install
 
@@ -87,11 +93,36 @@ Exit codes: `0` no errors, `1` errors found, `2` bad arguments or unreadable fil
 | `CHAT005` | error | Conversation has no assistant message. |
 | `CHAT006` | warning | Conversation does not end with an assistant message. |
 | `CHAT007` | error | System message appears after the first position. |
+| `SEC001` | error | Text contains a credential: an API key, access token or private key. |
+| `PII001` | warning | Text contains an email address. |
+| `PII002` | warning | Text contains a phone number. |
+| `PII003` | warning | Text contains a payment card number (passes the Luhn check). |
 | `DUP001` | error | Record is identical to an earlier one in the same split (key order is ignored). |
 | `DUP002` | warning | Record differs from an earlier one only in letter case or whitespace. |
 | `DUP003` | warning | Record is nearly identical to an earlier one in the same split. |
 | `LEAK001` | error | Record appears in both the training and the evaluation split (case and whitespace are ignored). |
 | `LEAK002` | warning | Record is nearly identical to one in the other split. |
+
+## Secrets and personal data
+
+A model can memorize and repeat what it was trained on, so credentials and
+personal data are worth removing before training.
+
+- `SEC001` recognizes credential formats with a fixed shape: private key
+  headers, AWS access keys, GitHub, Slack, Hugging Face and Stripe tokens,
+  Google API keys, `sk-` API keys and JSON Web Tokens. Generic high-entropy
+  strings are not flagged.
+- `PII001` skips documentation addresses (`example.com`, `.test`, `.invalid`)
+  and SSH remotes such as `git@github.com`.
+- `PII002` matches international numbers written with a `+` and numbers in the
+  3-3-4 grouping; other national formats are not recognized yet.
+- `PII003` requires 15 or 16 digits, in a row or in the usual printed
+  groupings, that pass the Luhn check.
+
+Diagnostics say what was found and where (`GitHub token in
+`messages[0].content``), never the value itself, so the output is safe to keep
+in CI logs. Names, postal addresses and other free-form personal data are out
+of scope: finding them needs a language model, not patterns.
 
 ## Near-duplicates
 

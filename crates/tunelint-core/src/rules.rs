@@ -122,6 +122,30 @@ pub const RULES: &[RuleInfo] = &[
         "System message appears after the first position.",
     ),
     rule(
+        "SEC001",
+        "secret",
+        Error,
+        "Text contains a credential: an API key, access token or private key.",
+    ),
+    rule(
+        "PII001",
+        "email-address",
+        Warning,
+        "Text contains an email address.",
+    ),
+    rule(
+        "PII002",
+        "phone-number",
+        Warning,
+        "Text contains a phone number.",
+    ),
+    rule(
+        "PII003",
+        "card-number",
+        Warning,
+        "Text contains a payment card number (passes the Luhn check).",
+    ),
+    rule(
         "DUP001",
         "exact-duplicate",
         Error,

@@ -7,6 +7,7 @@
 mod near;
 mod rules;
 mod schema;
+mod sensitive;
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -112,6 +113,9 @@ impl Linter {
 
         let near_enabled = !(self.ignored.contains("DUP003") && self.ignored.contains("LEAK002"));
         let near_threshold = self.near_threshold;
+        let sensitive_enabled = ["SEC001", "PII001", "PII002", "PII003"]
+            .iter()
+            .any(|code| !self.ignored.contains(*code));
         let mut buf = Vec::new();
         let mut line = 0u64;
         let mut records = 0u64;
@@ -161,6 +165,9 @@ impl Linter {
             };
 
             schema::check_record(obj, &mut emit);
+            if sensitive_enabled {
+                sensitive::check_record(&value, &mut emit);
+            }
 
             let exact = fingerprint(&value);
             let normalized = fingerprint(&normalize(&value));
@@ -421,6 +428,88 @@ mod tests {
         linter.set_near_threshold(0.99);
         let input = format!("{}\n{}\n", prompt(A), prompt(A_EDITED));
         assert_eq!(lint(&mut linter, Split::Train, &input), vec![]);
+    }
+
+    fn completion(text: &str) -> String {
+        serde_json::json!({"prompt": "Summarize the note.", "completion": text}).to_string()
+    }
+
+    #[test]
+    fn secrets() {
+        // Assembled at run time so the source holds nothing that looks like a credential.
+        let samples = [
+            format!("ghp_{}", "a1B2".repeat(9)),
+            format!("github_pat_{}", "a1B2_".repeat(6)),
+            format!("AKIA{}", "Q7".repeat(8)),
+            format!("sk-{}", "x9".repeat(20)),
+            format!("sk-proj-{}", "x9".repeat(20)),
+            format!("hf_{}", "kL".repeat(17)),
+            format!("xoxb-{}", "12ab-".repeat(4)),
+            format!("AIza{}", "c".repeat(35)),
+            format!("sk_live_{}", "d4".repeat(12)),
+            format!("-----BEGIN {} KEY-----", "RSA PRIVATE"),
+            format!("eyJ{0}.eyJ{0}.{0}", "abc123XYZ_-"),
+        ];
+        for sample in samples {
+            let input = completion(&format!("export TOKEN={sample} and run"));
+            assert_eq!(codes(&input), vec![(1, "SEC001")], "sample: {sample}");
+        }
+        let harmless = [
+            "sk-learn is a library",
+            "the task-specific loss",
+            "ghp_short",
+            "AKIA is a prefix",
+        ];
+        for text in harmless {
+            assert_eq!(codes(&completion(text)), vec![], "text: {text}");
+        }
+    }
+
+    #[test]
+    fn personal_data() {
+        let cases = [
+            ("write to jane.doe@corp-mail.io today", Some("PII001")),
+            ("write to jane@example.com today", None),
+            ("clone git@github.com:owner/repo.git", None),
+            ("the @decorator syntax and a@b", None),
+            ("call +44 20 7946 0958 now", Some("PII002")),
+            ("call (415) 555-2671 now", Some("PII002")),
+            ("call 415-555-2671 now", Some("PII002")),
+            ("released on 2024-01-15, build 1234567890123", None),
+            ("x = 3.14159 + 2.71828 * 1000000", None),
+            ("card 4111 1111 1111 1111 exp 12/29", Some("PII003")),
+            ("card 4111 1111 1111 1112 exp 12/29", None),
+            ("card 4111111111111111 on file", Some("PII003")),
+            ("card 3782 822463 10005 on file", Some("PII003")),
+            ("multiples: 4 6 8 10 12 14 16 18 20 22 24", None),
+        ];
+        for (text, expected) in cases {
+            let expected: Vec<_> = expected.into_iter().map(|code| (1, code)).collect();
+            assert_eq!(codes(&completion(text)), expected, "text: {text}");
+        }
+    }
+
+    #[test]
+    fn sensitive_findings_are_located_but_not_echoed() {
+        let token = format!("ghp_{}", "a1B2".repeat(9));
+        let input = serde_json::json!({"messages": [
+            {"role": "user", "content": format!("my token is {token}, mail a@corp.io or b@corp.io")},
+            {"role": "assistant", "content": "noted"},
+        ]})
+        .to_string();
+        let mut messages = Vec::new();
+        Linter::new()
+            .check_reader("mem", Split::Train, input.as_bytes(), &mut |d| {
+                messages.push(d.message)
+            })
+            .unwrap();
+        assert_eq!(
+            messages,
+            vec![
+                "GitHub token in `messages[0].content`",
+                "email address in `messages[0].content` (and 1 more in this record)",
+            ]
+        );
     }
 
     #[test]
