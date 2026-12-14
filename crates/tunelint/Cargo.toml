@@ -1,0 +1,16 @@
+[package]
+name = "tunelint"
+description = "A fast linter for LLM fine-tuning datasets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "../../README.md"
+
+[dependencies]
+tunelint-core = { path = "../tunelint-core", version = "0.1.0" }
+clap = { version = "4", features = ["derive"] }
+serde_json.workspace = true
