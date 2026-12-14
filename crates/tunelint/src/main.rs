@@ -61,6 +61,25 @@ enum Format {
     Text,
     /// One JSON object per diagnostic.
     Json,
+    /// GitHub Actions annotations, shown on the workflow run.
+    Github,
+}
+
+/// Escapes text for a GitHub Actions workflow command. Property values
+/// (`file=...`) need two more characters escaped than the message does.
+fn escape_github(text: &str, property: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '%' => out.push_str("%25"),
+            '\r' => out.push_str("%0D"),
+            '\n' => out.push_str("%0A"),
+            ':' if property => out.push_str("%3A"),
+            ',' if property => out.push_str("%2C"),
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 fn main() -> ExitCode {
@@ -141,6 +160,15 @@ fn check(args: CheckArgs) -> Result<ExitCode, String> {
                 d.code,
                 d.severity.as_str(),
                 d.message
+            ),
+            Format::Github => writeln!(
+                out,
+                "::{} file={},line={},title={}::{}",
+                d.severity.as_str(),
+                escape_github(&d.file, true),
+                d.line,
+                d.code,
+                escape_github(&d.message, false)
             ),
             Format::Json => serde_json::to_writer(&mut out, &d)
                 .map_err(io::Error::from)

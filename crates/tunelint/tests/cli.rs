@@ -90,3 +90,14 @@ fn bad_config_is_a_usage_error() {
         assert!(out.stdout.is_empty());
     }
 }
+
+#[test]
+fn github_output_is_workflow_commands() {
+    let out = tunelint(&["check", "train.jsonl", "--format", "github"]);
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(
+        stdout.lines().next().unwrap(),
+        "::error file=train.jsonl,line=3,title=DUP001::duplicate of train.jsonl:1"
+    );
+    assert_eq!(stdout.lines().count(), 3);
+}

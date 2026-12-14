@@ -81,9 +81,40 @@ tunelint check train.jsonl --ignore DUP002,FMT003 --format json
 | `--near-threshold RATIO` | Similarity from which records count as near-duplicates, 0 to 1. Default `0.8`. |
 | `--strict` | Fail on warnings as well as errors. |
 | `--config FILE` | Settings file. Default: `tunelint.toml` in the current directory, if present. |
-| `--format text\|json` | `json` prints one object per diagnostic. |
+| `--format text\|json\|github` | `json` prints one object per diagnostic; `github` prints annotations for GitHub Actions. |
 
 Exit codes: `0` no errors, `1` errors found, `2` bad arguments or unreadable file.
+
+## Running it automatically
+
+The two snippets below install tunelint from PyPI, so they work once the first
+release is published.
+
+In GitHub Actions, as a step of any workflow; findings appear as annotations on
+the run:
+
+```yaml
+- run: pip install tunelint
+- run: tunelint check data/train.jsonl --eval data/eval.jsonl --format github
+```
+
+With [pre-commit](https://pre-commit.com), in `.pre-commit-config.yaml`:
+
+```yaml
+repos:
+  - repo: local
+    hooks:
+      - id: tunelint
+        name: tunelint
+        entry: tunelint check
+        language: python
+        additional_dependencies: ["tunelint"]
+        files: \.jsonl$
+```
+
+pre-commit passes only the files staged for the commit, so duplicates of
+records in files you did not touch are not seen there; run the full check in
+CI as well.
 
 ## Settings file
 
