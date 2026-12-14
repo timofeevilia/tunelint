@@ -24,9 +24,8 @@ what it reports.
 
 ## Status
 
-Early. The rule set works and is tested, including against the real datasets
-below. Nothing is published to PyPI or crates.io yet, so for now tunelint is
-installed from a checkout.
+Early: version 0.1.0 is the first release. The rule set works and is tested,
+including against the real datasets below.
 
 ## What it finds in public datasets
 
@@ -45,20 +44,20 @@ one core of a cloud VM; the ShareGPT run peaked at 86 MB of memory.
 
 ## Install
 
-From a checkout, with Rust installed, either as a Python package:
-
 ```bash
-pip install .
+pip install tunelint
 ```
 
-or as a plain binary:
+Prebuilt packages exist for Linux (x86_64, aarch64), macOS (Intel, Apple
+Silicon) and Windows (x64); elsewhere pip builds from source and needs Rust.
+The package contains only the `tunelint` command; there is no Python module to
+import.
+
+From a checkout, with Rust installed:
 
 ```bash
 cargo install --path crates/tunelint
 ```
-
-The Python package contains only the `tunelint` command; there is no module to
-import.
 
 ## Usage
 
@@ -86,9 +85,6 @@ tunelint check train.jsonl --ignore DUP002,FMT003 --format json
 Exit codes: `0` no errors, `1` errors found, `2` bad arguments or unreadable file.
 
 ## Running it automatically
-
-The two snippets below install tunelint from PyPI, so they work once the first
-release is published.
 
 In GitHub Actions, as a step of any workflow; findings appear as annotations on
 the run:
