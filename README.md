@@ -24,8 +24,8 @@ every rule on, or about 10 seconds with near-duplicate detection off.
 
 ## Status
 
-Early. The rule set below works and is tested; installation with `pip` and
-published releases are planned.
+Early. The rule set below works and is tested. Nothing is published to PyPI
+or crates.io yet, so for now tunelint is installed from a checkout.
 
 As a sanity check on real data: on the 52,002-record Stanford Alpaca dataset
 tunelint takes 0.7 seconds and reports 28 records with an empty `output`,
@@ -35,11 +35,20 @@ synthetic dataset).
 
 ## Install
 
-From a checkout:
+From a checkout, with Rust installed, either as a Python package:
+
+```bash
+pip install .
+```
+
+or as a plain binary:
 
 ```bash
 cargo install --path crates/tunelint
 ```
+
+The Python package contains only the `tunelint` command; there is no module to
+import.
 
 ## Usage
 
