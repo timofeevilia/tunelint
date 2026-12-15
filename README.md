@@ -53,10 +53,10 @@ Silicon) and Windows (x64); elsewhere pip builds from source and needs Rust.
 The package contains only the `tunelint` command; there is no Python module to
 import.
 
-From a checkout, with Rust installed:
+With Rust installed, it can also be built from crates.io:
 
 ```bash
-cargo install --path crates/tunelint
+cargo install tunelint
 ```
 
 ## Usage
